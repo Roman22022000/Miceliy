@@ -84,11 +84,6 @@ button {
     color: #ff5555 !important;
 }
 
-#refreshNftButton {
-    width: 122px;
-    margin-top: 5px;
-}
-
 #walletNftInfo {
     color: #aaaaaa;
     font-size: 10px;
@@ -102,14 +97,8 @@ button {
     margin: -10px 0 12px 18px;
     color: #33ff99;
     font-size: 10px;
-    line-height: 1.25;
     text-align: center;
     word-break: break-word;
-}
-
-.library-card[data-source="wallet-nft"] {
-    border: 1px solid #33ff99;
-    box-shadow: 0 0 8px rgba(51, 255, 153, 0.18);
 }
 
 .library-card {
@@ -177,7 +166,7 @@ button {
             <div id="ton-connect"></div>
             <div id="accessStatus">доступ: кошелёк не подключен</div>
             <button id="refreshNftButton" type="button">Обновить NFT</button>
-            <div id="walletNftInfo">NFT-карточки: —</div>
+            <div id="walletNftInfo">карточки NFT: —</div>
         </div>
 
         <input type="file" id="fileInput" accept=".json" multiple>
@@ -220,10 +209,9 @@ const pickedColor = document.getElementById("pickedColor");
 
 const NFT_COLLECTION = "0:fd9a6de1c7e42f1f2346d7c80369a26d4934d04d555856327ace1a275e8723d9";
 const TON_MANIFEST_URL =
-    "https://roman22022000.github.io/RomaN_Ai/tonconnect-manifest.json";
-
-// Файл базы находится рядом с index.html.
-const CARDS_DB_URL = "./cards-db.json";
+    new URL("./tonconnect-manifest.json", window.location.href).href;
+const CARDS_DB_URL =
+    new URL("./cards-db.json", window.location.href).href;
 
 const accessStatus = document.getElementById("accessStatus");
 const walletNftInfo = document.getElementById("walletNftInfo");
@@ -234,7 +222,7 @@ let nftAccess = false;
 let nftCheckInProgress = false;
 let tonConnectUI = null;
 let cardsDatabase = null;
-let ownedNftRecords = [];
+let ownedNftCards = [];
 const loadedWalletCardKeys = new Set();
 
 let boardCards = [];
@@ -269,7 +257,7 @@ function initTonConnect() {
 
         if (!wallet || !wallet.account || !wallet.account.address) {
             setAccessStatus("доступ: кошелёк не подключен", "");
-            walletNftInfo.textContent = "NFT-карточки: —";
+            walletNftInfo.textContent = "карточки NFT: —";
             return;
         }
 
@@ -282,9 +270,7 @@ function initTonConnect() {
             alert("Сначала подключи TON кошелёк.");
             return;
         }
-
         clearWalletCards();
-        cardsDatabase = null;
         await activateWalletNfts();
     });
 }
@@ -292,7 +278,6 @@ function initTonConnect() {
 function setAccessStatus(text, state) {
     accessStatus.textContent = text;
     accessStatus.classList.remove("access-ok", "access-no");
-
     if (state === "ok") accessStatus.classList.add("access-ok");
     if (state === "no") accessStatus.classList.add("access-no");
 }
@@ -300,286 +285,169 @@ function setAccessStatus(text, state) {
 async function activateWalletNfts() {
     nftCheckInProgress = true;
     nftAccess = false;
+    walletNftInfo.textContent = "карточки NFT: поиск...";
     setAccessStatus("доступ: ищу NFT коллекции...", "");
-    walletNftInfo.textContent = "NFT-карточки: поиск...";
 
     try {
-        // 1. Находим в кошельке NFT только нужной коллекции.
         const collectionNfts = await findCollectionNfts(walletAddress);
 
         if (collectionNfts.length === 0) {
             setAccessStatus("доступ: NFT коллекции не найден", "no");
-            walletNftInfo.textContent = "NFT-карточки: не найдены";
+            walletNftInfo.textContent = "карточки NFT: не найдены";
             return;
         }
 
-        // 2. Забираем номер карточки из description NFT.
-        const records = collectionNfts.map(function(item) {
+        const nftRecords = collectionNfts.map(function(item) {
             return {
+                item: item,
                 nftAddress: item.address || "",
                 tokenId: normalizeInteger(item.index),
-                cardNumber: extractCardNumberFromDescription(item),
-                item: item
+                cardNumber: extractCardNumberFromDescription(item)
             };
         });
 
-        const numberedRecords = records.filter(function(record) {
+        const withNumber = nftRecords.filter(function(record) {
             return record.cardNumber !== null;
         });
 
-        if (numberedRecords.length === 0) {
-            setAccessStatus(
-                "NFT найден, но номер карточки в описании не найден",
-                "no"
-            );
-            walletNftInfo.textContent =
-                "В description нужна строка только с номером: #3476234";
+        if (withNumber.length === 0) {
+            setAccessStatus("NFT найден, но номер карточки в описании не найден", "no");
+            walletNftInfo.textContent = "В описании NFT нужна отдельная строка вида #3476234";
             return;
         }
 
-        // 3. Загружаем cards-db.json и ищем совпадения.
         const database = await getCardsDatabase();
-        let loadedCount = 0;
-        const missingNumbers = [];
+        let loaded = 0;
+        const missing = [];
 
-        for (const record of numberedRecords) {
-            const dbEntry = database.get(record.cardNumber);
-
-            if (!dbEntry) {
-                missingNumbers.push(record.cardNumber);
+        for (const record of withNumber) {
+            const dbRecord = database.get(record.cardNumber);
+            if (!dbRecord) {
+                missing.push(record.cardNumber);
                 continue;
             }
 
-            const uniqueKey =
-                record.nftAddress + ":" + record.cardNumber;
-
+            const uniqueKey = record.nftAddress + ":" + record.cardNumber;
             if (loadedWalletCardKeys.has(uniqueKey)) continue;
 
-            // 4–5. Передаём данные карточки на страницу и рисуем её в панели.
-            createLibraryCard(dbEntry.card, {
+            createLibraryCard(dbRecord.card, {
                 source: "wallet-nft",
                 cardNumber: record.cardNumber,
                 tokenId: record.tokenId,
                 nftAddress: record.nftAddress,
-                title: dbEntry.name || ("Карточка #" + record.cardNumber)
+                title: dbRecord.name || ("Карточка #" + record.cardNumber)
             });
 
             loadedWalletCardKeys.add(uniqueKey);
-            loadedCount++;
+            loaded++;
         }
 
-        ownedNftRecords = numberedRecords;
-        nftAccess = loadedCount > 0;
+        ownedNftCards = withNumber;
+        nftAccess = loaded > 0;
 
-        const foundText = numberedRecords.map(function(record) {
+        const foundNumbers = withNumber.map(function(record) {
             return "#" + record.cardNumber;
-        }).join(", ");
+        });
 
-        walletNftInfo.textContent = "Найдены номера: " + foundText;
+        walletNftInfo.textContent = "найдены номера: " + foundNumbers.join(", ");
 
-        if (missingNumbers.length > 0) {
-            walletNftInfo.textContent +=
-                " | нет в БД: " +
-                missingNumbers.map(function(number) {
-                    return "#" + number;
-                }).join(", ");
+        if (missing.length > 0) {
+            walletNftInfo.textContent += " | отсутствуют в БД: " + missing.map(function(number) { return "#" + number; }).join(", ");
         }
 
-        if (loadedCount > 0) {
-            setAccessStatus(
-                "доступ: NFT-карточек загружено: " + loadedCount,
-                "ok"
-            );
+        if (loaded > 0) {
+            setAccessStatus("доступ: карточек загружено в панель: " + loaded, "ok");
         } else {
-            setAccessStatus(
-                "NFT найден, но соответствующей карточки нет в БД",
-                "no"
-            );
+            setAccessStatus("NFT найден, но карточки отсутствуют в БД", "no");
         }
     } catch (error) {
-        console.error("NFT activation error:", error);
+        console.error(error);
         nftAccess = false;
         setAccessStatus("доступ: ошибка NFT или базы", "no");
-        walletNftInfo.textContent =
-            error && error.message ? error.message : String(error);
+        walletNftInfo.textContent = error.message || String(error);
     } finally {
         nftCheckInProgress = false;
     }
 }
 
 async function findCollectionNfts(address) {
-    const found = [];
+    const result = [];
     const limit = 1000;
     let offset = 0;
 
     while (true) {
-        const url =
-            "https://tonapi.io/v2/accounts/" +
-            encodeURIComponent(address) +
-            "/nfts?limit=" + limit +
-            "&offset=" + offset +
-            "&indirect_ownership=false";
-
+        const url = "https://tonapi.io/v2/accounts/" + encodeURIComponent(address) + "/nfts?limit=" + limit + "&offset=" + offset + "&indirect_ownership=false";
         const response = await fetch(url);
-
-        if (!response.ok) {
-            throw new Error("TON API вернул HTTP " + response.status);
-        }
+        if (!response.ok) throw new Error("TON API: HTTP " + response.status);
 
         const data = await response.json();
-        const items = Array.isArray(data.nft_items)
-            ? data.nft_items
-            : [];
+        const items = Array.isArray(data.nft_items) ? data.nft_items : [];
 
         for (const item of items) {
-            const collectionAddress =
-                item &&
-                item.collection &&
-                item.collection.address
-                    ? String(item.collection.address)
-                    : "";
-
-            if (
-                collectionAddress.toLowerCase() ===
-                NFT_COLLECTION.toLowerCase()
-            ) {
-                found.push(item);
-            }
+            const collectionAddress = item && item.collection && item.collection.address ? String(item.collection.address) : "";
+            if (collectionAddress.toLowerCase() === NFT_COLLECTION.toLowerCase()) result.push(item);
         }
 
         if (items.length < limit) break;
         offset += limit;
     }
 
-    return found;
+    return result;
 }
 
-// Описание вида:
-// #00bfff
-// #3476234
-//
-// Первая строка — цвет, вторая — номер карточки.
-// Цвет игнорируется, потому что содержит буквы.
 function extractCardNumberFromDescription(item) {
-    const description =
-        item &&
-        item.metadata &&
-        typeof item.metadata.description === "string"
-            ? item.metadata.description
-            : "";
-
+    const description = item && item.metadata && typeof item.metadata.description === "string" ? item.metadata.description : "";
     const lines = description.split(/\r?\n/);
 
     for (const line of lines) {
         const match = line.trim().match(/^#?(\d+)$/);
-
-        if (match) {
-            return normalizeInteger(match[1]);
-        }
+        if (match) return normalizeInteger(match[1]);
     }
 
-    // Допустимые запасные формы:
-    // card: 3476234
-    // номер: #3476234
-    // карточка №3476234
-    const fallback = description.match(
-        /(?:card|card_number|number|номер|карточка)\s*[:#№-]?\s*#?(\d+)/i
-    );
-
-    return fallback
-        ? normalizeInteger(fallback[1])
-        : null;
+    const fallback = description.match(/(?:card|card_number|number|номер|карточка)\s*[:#№-]?\s*#?(\d+)/i);
+    return fallback ? normalizeInteger(fallback[1]) : null;
 }
 
 function normalizeInteger(value) {
-    if (value === null || value === undefined || value === "") {
-        return null;
-    }
-
+    if (value === null || value === undefined || value === "") return null;
     const text = String(value).trim();
-
     if (!/^\d+$/.test(text)) return null;
-
     return String(Number(text));
 }
 
 async function getCardsDatabase() {
     if (cardsDatabase) return cardsDatabase;
-
-    const response = await fetch(CARDS_DB_URL, {
-        cache: "no-store"
-    });
-
-    if (!response.ok) {
-        throw new Error(
-            "Не удалось загрузить cards-db.json: HTTP " +
-            response.status
-        );
-    }
-
+    const response = await fetch(CARDS_DB_URL, { cache: "no-store" });
+    if (!response.ok) throw new Error("База карточек: HTTP " + response.status);
     const data = await response.json();
     cardsDatabase = normalizeCardsDatabase(data);
-
     return cardsDatabase;
 }
 
 function normalizeCardsDatabase(data) {
-    const result = new Map();
-
-    const rows = Array.isArray(data)
-        ? data
-        : data && Array.isArray(data.cards)
-            ? data.cards
-            : [];
+    const map = new Map();
+    const rows = Array.isArray(data) ? data : Array.isArray(data.cards) ? data.cards : [];
 
     for (const row of rows) {
-        const cardNumber = normalizeInteger(
-            row.card_number ??
-            row.cardNumber ??
-            row.number ??
-            row.id
-        );
-
+        const cardNumber = normalizeInteger(row.card_number ?? row.cardNumber ?? row.number ?? row.id);
         if (cardNumber === null || !row.card) continue;
-
-        result.set(cardNumber, {
-            name: row.name || "",
-            card: row.card
-        });
+        map.set(cardNumber, { name: row.name || "", card: row.card });
     }
 
-    return result;
+    return map;
 }
 
 function clearWalletCards() {
-    document
-        .querySelectorAll('[data-source="wallet-nft"]')
-        .forEach(function(element) {
-            element.remove();
-        });
-
-    loadedWalletCardKeys.clear();
-    ownedNftRecords = [];
-}
-
-function ownsDraggedNftCard() {
-    if (!dragMeta || dragMeta.source !== "wallet-nft") {
-        alert(
-            "На общую доску можно выкладывать только карточку, " +
-            "полученную из NFT."
-        );
-        return false;
-    }
-
-    return ownedNftRecords.some(function(record) {
-        return (
-            record.nftAddress === dragMeta.nftAddress &&
-            record.cardNumber === dragMeta.cardNumber
-        );
+    document.querySelectorAll('[data-source="wallet-nft"]').forEach(function(element) {
+        element.remove();
     });
+    loadedWalletCardKeys.clear();
+    ownedNftCards = [];
 }
 
 function canPlaceCard() {
+    if (nftAccess) return true;
+
     if (!walletAddress) {
         alert("Сначала подключи TON кошелёк.");
         return false;
@@ -590,21 +458,8 @@ function canPlaceCard() {
         return false;
     }
 
-    if (!nftAccess) {
-        alert(
-            "В кошельке не найдена NFT-карточка, связанная с базой сайта."
-        );
-        return false;
-    }
-
-    if (!ownsDraggedNftCard()) {
-        alert(
-            "Эта карточка не подтверждена NFT подключённого кошелька."
-        );
-        return false;
-    }
-
-    return true;
+    alert("Для выкладки карточки на доску нужен NFT из нужной коллекции.");
+    return false;
 }
 
 
@@ -658,10 +513,7 @@ function loadJson(json) {
 function createLibraryCard(fieldData, options = {}) {
     const card = document.createElement("div");
     card.className = "library-card";
-
-    if (options.source) {
-        card.dataset.source = options.source;
-    }
+    if (options.source) card.dataset.source = options.source;
 
     const canvas = document.createElement("canvas");
     canvas.width = 100;
@@ -669,17 +521,13 @@ function createLibraryCard(fieldData, options = {}) {
 
     card.appendChild(canvas);
     cards.appendChild(card);
-
     drawSmallPreview(canvas, fieldData);
 
     if (options.cardNumber) {
         const label = document.createElement("div");
         label.className = "nft-card-label";
         label.dataset.source = options.source || "";
-        label.textContent =
-            (options.title || "NFT-карточка") +
-            " · №" + options.cardNumber;
-
+        label.textContent = (options.title || "NFT-карточка") + " · #" + options.cardNumber;
         cards.appendChild(label);
     }
 
@@ -747,21 +595,15 @@ function dragEnd(e) {
             y: snappedY,
             data: dragData,
             owner: walletAddress,
-            cardNumber: dragMeta && dragMeta.cardNumber
-                ? dragMeta.cardNumber
-                : null,
-            tokenId: dragMeta && dragMeta.tokenId !== null
-                ? dragMeta.tokenId
-                : null,
-            nftAddress: dragMeta && dragMeta.nftAddress
-                ? dragMeta.nftAddress
-                : null
+            cardNumber: dragMeta && dragMeta.cardNumber ? dragMeta.cardNumber : null,
+            tokenId: dragMeta && dragMeta.tokenId ? dragMeta.tokenId : null,
+            nftAddress: dragMeta && dragMeta.nftAddress ? dragMeta.nftAddress : null
         });
 
         redrawBoard();
     }
 
-    if (ghost) ghost.remove();
+    ghost.remove();
     ghost = null;
     dragData = null;
     dragMeta = null;
