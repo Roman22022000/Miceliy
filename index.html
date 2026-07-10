@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Mycelium Board</title>
+<script src="https://unpkg.com/@tonconnect/ui@latest/dist/tonconnect-ui.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    background: #050505;
+    font-family: Arial, sans-serif;
+    overflow: hidden;
+}
+
+.app {
+    display: flex;
+    width: 100vw;
+    height: 100vh;
+}
+
+.left-panel {
+    width: 150px;
+    background: #111;
+    border-right: 1px solid #222;
+    padding: 6px;
+    overflow-y: auto;
+}
+
+button, input {
+    width: 136px;
+    margin-bottom: 6px;
+    font-size: 12px;
+}
+
+button {
+    background: #181818;
+    color: #00bfff;
+    border: 1px solid #00bfff;
+    padding: 5px;
+    cursor: pointer;
+}
+
+#colorInput {
+    height: 28px;
+    padding: 0;
+}
+
+#pickedColor {
+    color: #00bfff;
+    font-size: 11px;
+    margin-bottom: 8px;
+    word-break: break-all;
+}
+
+.ton-box {
+    width: 136px;
+    margin-bottom: 8px;
+    padding: 6px;
+    border: 1px solid #222;
+    background: #090909;
+}
+
+#ton-connect {
+    width: 136px;
+    margin-bottom: 6px;
+}
+
+#accessStatus {
+    color: #00bfff;
+    font-size: 11px;
+    line-height: 1.35;
+    margin-bottom: 4px;
+    word-break: break-word;
+}
+
+.access-ok {
+    color: #33ff99 !important;
+}
+
+.access-no {
+    color: #ff5555 !important;
+}
+
+#refreshNftButton {
+    width: 122px;
+    margin-top: 5px;
+}
+
+#walletNftInfo {
+    color: #aaaaaa;
+    font-size: 10px;
+    line-height: 1.35;
+    margin-top: 5px;
+    word-break: break-word;
+}
+
+.nft-card-label {
+    width: 100px;
+    margin: -10px 0 12px 18px;
+    color: #33ff99;
+    font-size: 10px;
+    line-height: 1.25;
+    text-align: center;
+    word-break: break-word;
+}
+
+.library-card[data-source="wallet-nft"] {
+    border: 1px solid #33ff99;
+    box-shadow: 0 0 8px rgba(51, 255, 153, 0.18);
+}
+
+.library-card {
+    width: 100px;
+    height: 100px;
+    background: #050505;
+    border-top: 1px solid #777;
+    margin-left: 18px;
+    margin-bottom: 14px;
+    cursor: grab;
+}
+
+.library-card canvas {
+    width: 100px;
+    height: 100px;
+    display: block;
+}
+
+.board-wrap {
+    flex: 1;
+    position: relative;
+    overflow: hidden;
+    background-color: #050505;
+    background-image:
+        linear-gradient(#111 1px, transparent 1px),
+        linear-gradient(90deg, #111 1px, transparent 1px),
+        linear-gradient(#171717 1px, transparent 1px),
+        linear-gradient(90deg, #171717 1px, transparent 1px);
+    background-size:
+        9px 9px,
+        9px 9px,
+        45px 45px,
+        45px 45px;
+}
+
+#boardCanvas {
+    position: absolute;
+    left: 0;
+    top: 0;
+}
+
+.ghost {
+    position: absolute;
+    width: 450px;
+    height: 450px;
+    pointer-events: none;
+    opacity: 0.7;
+    z-index: 9999;
+}
+
+.ghost canvas {
+    width: 450px;
+    height: 450px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="app">
+
+    <div class="left-panel">
+
+        <div class="ton-box">
+            <div id="ton-connect"></div>
+            <div id="accessStatus">доступ: кошелёк не подключен</div>
+            <button id="refreshNftButton" type="button">Обновить NFT</button>
+            <div id="walletNftInfo">NFT-карточки: —</div>
+        </div>
+
+        <input type="file" id="fileInput" accept=".json" multiple>
+
+        <input type="color" id="colorInput" value="#00bfff">
+
+        <button onclick="setMode('normal')">Режим: двигать</button>
+        <button onclick="setMode('picker')">Пипетка</button>
+        <button onclick="generateNewCard()">Генерация карточки</button>
+
+        <button onclick="startDrawCard()">Рисовать карточку</button>
+        <button onclick="finishDrawCard()">Сохранить рисунок</button>
+        <button onclick="clearDrawCard()">Очистить рисунок</button>
+
+        <div id="pickedColor">цвет: #00bfff</div>
+
+        <div id="cards"></div>
+    </div>
+
+    <div class="board-wrap" id="boardWrap">
+        <canvas id="boardCanvas"></canvas>
+    </div>
+
+</div>
+
+<script>
+const GRID = 50;
+const CELL = 9;
+const CARD_SIZE = GRID * CELL;
+
+const BG = "#050505";
+
+const fileInput = document.getElementById("fileInput");
+const cards = document.getElementById("cards");
+const boardWrap = document.getElementById("boardWrap");
+const boardCanvas = document.getElementById("boardCanvas");
+const boardCtx = boardCanvas.getContext("2d");
+const colorInput = document.getElementById("colorInput");
+const pickedColor = document.getElementById("pickedColor");
+
+const NFT_COLLECTION = "0:fd9a6de1c7e42f1f2346d7c80369a26d4934d04d555856327ace1a275e8723d9";
+const TON_MANIFEST_URL =
+    "https://roman22022000.github.io/RomaN_Ai/tonconnect-manifest.json";
+
+// Файл базы находится рядом с index.html.
+const CARDS_DB_URL = "./cards-db.json";
+
+const accessStatus = document.getElementById("accessStatus");
+const walletNftInfo = document.getElementById("walletNftInfo");
+const refreshNftButton = document.getElementById("refreshNftButton");
+
+let walletAddress = null;
+let nftAccess = false;
+let nftCheckInProgress = false;
+let tonConnectUI = null;
+let cardsDatabase = null;
+let ownedNftRecords = [];
+const loadedWalletCardKeys = new Set();
+
+let boardCards = [];
+let dragData = null;
+let dragMeta = null;
+let ghost = null;
+
+let mode = "normal";
+
+let drawingCard = null;
+let drawingOrigin = null;
+
+resizeBoard();
+initTonConnect();
+
+
+function initTonConnect() {
+    if (!window.TON_CONNECT_UI) {
+        setAccessStatus("доступ: TON Connect не загрузился", "no");
+        return;
+    }
+
+    tonConnectUI = new TON_CONNECT_UI.TonConnectUI({
+        manifestUrl: TON_MANIFEST_URL,
+        buttonRootId: "ton-connect"
+    });
+
+    tonConnectUI.onStatusChange(async function(wallet) {
+        clearWalletCards();
+        walletAddress = null;
+        nftAccess = false;
+
+        if (!wallet || !wallet.account || !wallet.account.address) {
+            setAccessStatus("доступ: кошелёк не подключен", "");
+            walletNftInfo.textContent = "NFT-карточки: —";
+            return;
+        }
+
+        walletAddress = wallet.account.address;
+        await activateWalletNfts();
+    });
+
+    refreshNftButton.addEventListener("click", async function() {
+        if (!walletAddress) {
+            alert("Сначала подключи TON кошелёк.");
+            return;
+        }
+
+        clearWalletCards();
+        cardsDatabase = null;
+        await activateWalletNfts();
+    });
+}
+
+function setAccessStatus(text, state) {
+    accessStatus.textContent = text;
+    accessStatus.classList.remove("access-ok", "access-no");
+
+    if (state === "ok") accessStatus.classList.add("access-ok");
+    if (state === "no") accessStatus.classList.add("access-no");
+}
+
+async function activateWalletNfts() {
+    nftCheckInProgress = true;
+    nftAccess = false;
+    setAccessStatus("доступ: ищу NFT коллекции...", "");
+    walletNftInfo.textContent = "NFT-карточки: поиск...";
+
+    try {
+        // 1. Находим в кошельке NFT только нужной коллекции.
+        const collectionNfts = await findCollectionNfts(walletAddress);
+
+        if (collectionNfts.length === 0) {
+            setAccessStatus("доступ: NFT коллекции не найден", "no");
+            walletNftInfo.textContent = "NFT-карточки: не найдены";
+            return;
+        }
+
+        // 2. Забираем номер карточки из description NFT.
+        const records = collectionNfts.map(function(item) {
+            return {
+                nftAddress: item.address || "",
+                tokenId: normalizeInteger(item.index),
+                cardNumber: extractCardNumberFromDescription(item),
+                item: item
+            };
+        });
+
+        const numberedRecords = records.filter(function(record) {
+            return record.cardNumber !== null;
+        });
+
+        if (numberedRecords.length === 0) {
+            setAccessStatus(
+                "NFT найден, но номер карточки в описании не найден",
+                "no"
+            );
+            walletNftInfo.textContent =
+                "В description нужна строка только с номером: #3476234";
+            return;
+        }
+
+        // 3. Загружаем cards-db.json и ищем совпадения.
+        const database = await getCardsDatabase();
+        let loadedCount = 0;
+        const missingNumbers = [];
+
+        for (const record of numberedRecords) {
+            const dbEntry = database.get(record.cardNumber);
+
+            if (!dbEntry) {
+                missingNumbers.push(record.cardNumber);
+                continue;
+            }
+
+            const uniqueKey =
+                record.nftAddress + ":" + record.cardNumber;
+
+            if (loadedWalletCardKeys.has(uniqueKey)) continue;
+
+            // 4–5. Передаём данные карточки на страницу и рисуем её в панели.
+            createLibraryCard(dbEntry.card, {
+                source: "wallet-nft",
+                cardNumber: record.cardNumber,
+                tokenId: record.tokenId,
+                nftAddress: record.nftAddress,
+                title: dbEntry.name || ("Карточка #" + record.cardNumber)
+            });
+
+            loadedWalletCardKeys.add(uniqueKey);
+            loadedCount++;
+        }
+
+        ownedNftRecords = numberedRecords;
+        nftAccess = loadedCount > 0;
+
+        const foundText = numberedRecords.map(function(record) {
+            return "#" + record.cardNumber;
+        }).join(", ");
+
+        walletNftInfo.textContent = "Найдены номера: " + foundText;
+
+        if (missingNumbers.length > 0) {
+            walletNftInfo.textContent +=
+                " | нет в БД: " +
+                missingNumbers.map(function(number) {
+                    return "#" + number;
+                }).join(", ");
+        }
+
+        if (loadedCount > 0) {
+            setAccessStatus(
+                "доступ: NFT-карточек загружено: " + loadedCount,
+                "ok"
+            );
+        } else {
+            setAccessStatus(
+                "NFT найден, но соответствующей карточки нет в БД",
+                "no"
+            );
+        }
+    } catch (error) {
+        console.error("NFT activation error:", error);
+        nftAccess = false;
+        setAccessStatus("доступ: ошибка NFT или базы", "no");
+        walletNftInfo.textContent =
+            error && error.message ? error.message : String(error);
+    } finally {
+        nftCheckInProgress = false;
+    }
+}
+
+async function findCollectionNfts(address) {
+    const found = [];
+    const limit = 1000;
+    let offset = 0;
+
+    while (true) {
+        const url =
+            "https://tonapi.io/v2/accounts/" +
+            encodeURIComponent(address) +
+            "/nfts?limit=" + limit +
+            "&offset=" + offset +
+            "&indirect_ownership=false";
+
+        const response = await fetch(url);
+
+        if (!response.ok) {
+            throw new Error("TON API вернул HTTP " + response.status);
+        }
+
+        const data = await response.json();
+        const items = Array.isArray(data.nft_items)
+            ? data.nft_items
+            : [];
+
+        for (const item of items) {
+            const collectionAddress =
+                item &&
+                item.collection &&
+                item.collection.address
+                    ? String(item.collection.address)
+                    : "";
+
+            if (
+                collectionAddress.toLowerCase() ===
+                NFT_COLLECTION.toLowerCase()
+            ) {
+                found.push(item);
+            }
+        }
+
+        if (items.length < limit) break;
+        offset += limit;
+    }
+
+    return found;
+}
+
+// Описание вида:
+// #00bfff
+// #3476234
+//
+// Первая строка — цвет, вторая — номер карточки.
+// Цвет игнорируется, потому что содержит буквы.
+function extractCardNumberFromDescription(item) {
+    const description =
+        item &&
+        item.metadata &&
+        typeof item.metadata.description === "string"
+            ? item.metadata.description
+            : "";
+
+    const lines = description.split(/\r?\n/);
+
+    for (const line of lines) {
+        const match = line.trim().match(/^#?(\d+)$/);
+
+        if (match) {
+            return normalizeInteger(match[1]);
+        }
+    }
+
+    // Допустимые запасные формы:
+    // card: 3476234
+    // номер: #3476234
+    // карточка №3476234
+    const fallback = description.match(
+        /(?:card|card_number|number|номер|карточка)\s*[:#№-]?\s*#?(\d+)/i
+    );
+
+    return fallback
+        ? normalizeInteger(fallback[1])
+        : null;
+}
+
+function normalizeInteger(value) {
+    if (value === null || value === undefined || value === "") {
+        return null;
+    }
+
+    const text = String(value).trim();
+
+    if (!/^\d+$/.test(text)) return null;
+
+    return String(Number(text));
+}
+
+async function getCardsDatabase() {
+    if (cardsDatabase) return cardsDatabase;
+
+    const response = await fetch(CARDS_DB_URL, {
+        cache: "no-store"
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            "Не удалось загрузить cards-db.json: HTTP " +
+            response.status
+        );
+    }
+
+    const data = await response.json();
+    cardsDatabase = normalizeCardsDatabase(data);
+
+    return cardsDatabase;
+}
+
+function normalizeCardsDatabase(data) {
+    const result = new Map();
+
+    const rows = Array.isArray(data)
+        ? data
+        : data && Array.isArray(data.cards)
+            ? data.cards
+            : [];
+
+    for (const row of rows) {
+        const cardNumber = normalizeInteger(
+            row.card_number ??
+            row.cardNumber ??
+            row.number ??
+            row.id
+        );
+
+        if (cardNumber === null || !row.card) continue;
+
+        result.set(cardNumber, {
+            name: row.name || "",
+            card: row.card
+        });
+    }
+
+    return result;
+}
+
+function clearWalletCards() {
+    document
+        .querySelectorAll('[data-source="wallet-nft"]')
+        .forEach(function(element) {
+            element.remove();
+        });
+
+    loadedWalletCardKeys.clear();
+    ownedNftRecords = [];
+}
+
+function ownsDraggedNftCard() {
+    if (!dragMeta || dragMeta.source !== "wallet-nft") {
+        alert(
+            "На общую доску можно выкладывать только карточку, " +
+            "полученную из NFT."
+        );
+        return false;
+    }
+
+    return ownedNftRecords.some(function(record) {
+        return (
+            record.nftAddress === dragMeta.nftAddress &&
+            record.cardNumber === dragMeta.cardNumber
+        );
+    });
+}
+
+function canPlaceCard() {
+    if (!walletAddress) {
+        alert("Сначала подключи TON кошелёк.");
+        return false;
+    }
+
+    if (nftCheckInProgress) {
+        alert("Проверка NFT ещё идёт. Попробуй через несколько секунд.");
+        return false;
+    }
+
+    if (!nftAccess) {
+        alert(
+            "В кошельке не найдена NFT-карточка, связанная с базой сайта."
+        );
+        return false;
+    }
+
+    if (!ownsDraggedNftCard()) {
+        alert(
+            "Эта карточка не подтверждена NFT подключённого кошелька."
+        );
+        return false;
+    }
+
+    return true;
+}
+
+
+window.addEventListener("resize", function() {
+    resizeBoard();
+    redrawBoard();
+});
+
+fileInput.addEventListener("change", function(event) {
+    const files = Array.from(event.target.files);
+
+    files.forEach(file => {
+        const reader = new FileReader();
+
+        reader.onload = function(e) {
+            const json = JSON.parse(e.target.result);
+            loadJson(json);
+        };
+
+        reader.readAsText(file);
+    });
+});
+
+boardWrap.addEventListener("mousedown", function(e) {
+    if (mode === "picker") {
+        pickColor(e);
+        return;
+    }
+
+    if (mode === "draw") {
+        drawPointOnBoard(e);
+        return;
+    }
+});
+
+function setMode(newMode) {
+    mode = newMode;
+}
+
+function resizeBoard() {
+    boardCanvas.width = boardWrap.clientWidth;
+    boardCanvas.height = boardWrap.clientHeight;
+}
+
+function loadJson(json) {
+    if (json.mycelium_1) createLibraryCard(json.mycelium_1);
+    if (json.mycelium_2) createLibraryCard(json.mycelium_2);
+    if (json.mycelium_mix) createLibraryCard(json.mycelium_mix);
+}
+
+function createLibraryCard(fieldData, options = {}) {
+    const card = document.createElement("div");
+    card.className = "library-card";
+
+    if (options.source) {
+        card.dataset.source = options.source;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 100;
+    canvas.height = 100;
+
+    card.appendChild(canvas);
+    cards.appendChild(card);
+
+    drawSmallPreview(canvas, fieldData);
+
+    if (options.cardNumber) {
+        const label = document.createElement("div");
+        label.className = "nft-card-label";
+        label.dataset.source = options.source || "";
+        label.textContent =
+            (options.title || "NFT-карточка") +
+            " · №" + options.cardNumber;
+
+        cards.appendChild(label);
+    }
+
+    card.addEventListener("mousedown", function(e) {
+        startDrag(e, fieldData, options);
+    });
+}
+
+function startDrag(e, fieldData, options = {}) {
+    if (mode !== "normal") return;
+
+    dragData = fieldData;
+    dragMeta = options;
+
+    ghost = document.createElement("div");
+    ghost.className = "ghost";
+
+    const canvas = document.createElement("canvas");
+    canvas.width = CARD_SIZE;
+    canvas.height = CARD_SIZE;
+
+    ghost.appendChild(canvas);
+    document.body.appendChild(ghost);
+
+    drawMyceliumToCanvas(canvas, fieldData, 0, 0, CELL, false);
+
+    moveGhost(e.pageX, e.pageY);
+
+    document.addEventListener("mousemove", dragMove);
+    document.addEventListener("mouseup", dragEnd);
+
+    e.preventDefault();
+}
+
+function dragMove(e) {
+    moveGhost(e.pageX, e.pageY);
+}
+
+function moveGhost(x, y) {
+    ghost.style.left = x - CARD_SIZE / 2 + "px";
+    ghost.style.top = y - CARD_SIZE / 2 + "px";
+}
+
+function dragEnd(e) {
+    document.removeEventListener("mousemove", dragMove);
+    document.removeEventListener("mouseup", dragEnd);
+
+    const rect = boardWrap.getBoundingClientRect();
+
+    const inside =
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom;
+
+    if (inside && canPlaceCard()) {
+        const boardX = e.clientX - rect.left - CARD_SIZE / 2;
+        const boardY = e.clientY - rect.top - CARD_SIZE / 2;
+
+        const snappedX = Math.round(boardX / CELL) * CELL;
+        const snappedY = Math.round(boardY / CELL) * CELL;
+
+        boardCards.push({
+            x: snappedX,
+            y: snappedY,
+            data: dragData,
+            owner: walletAddress,
+            cardNumber: dragMeta && dragMeta.cardNumber
+                ? dragMeta.cardNumber
+                : null,
+            tokenId: dragMeta && dragMeta.tokenId !== null
+                ? dragMeta.tokenId
+                : null,
+            nftAddress: dragMeta && dragMeta.nftAddress
+                ? dragMeta.nftAddress
+                : null
+        });
+
+        redrawBoard();
+    }
+
+    if (ghost) ghost.remove();
+    ghost = null;
+    dragData = null;
+    dragMeta = null;
+}
+
+function redrawBoard() {
+    boardCtx.clearRect(0, 0, boardCanvas.width, boardCanvas.height);
+
+    const cellMap = new Map();
+    const lineMap = [];
+
+    for (const card of boardCards) {
+        addCardToMaps(card, cellMap, lineMap);
+    }
+
+    if (drawingCard && drawingOrigin) {
+        addCardToMaps({
+            x: drawingOrigin.x,
+            y: drawingOrigin.y,
+            data: drawingCard
+        }, cellMap, lineMap);
+    }
+
+    for (const line of lineMap) {
+        const key1 = line.x1 + "," + line.y1;
+        const key2 = line.x2 + "," + line.y2;
+
+        let color = line.color;
+
+        if (cellMap.has(key1) && cellMap.get(key1).colors.length > 1) {
+            color = mixManyColors(cellMap.get(key1).colors);
+        }
+
+        if (cellMap.has(key2) && cellMap.get(key2).colors.length > 1) {
+            color = mixManyColors(cellMap.get(key2).colors);
+        }
+
+        drawBoardLine(line.x1, line.y1, line.x2, line.y2, color, line.energy);
+    }
+
+    for (const item of cellMap.values()) {
+        const color = mixManyColors(item.colors);
+        drawBoardPoint(item.x, item.y, color);
+    }
+}
+
+function addCardToMaps(card, cellMap, lineMap) {
+    const baseGX = Math.round(card.x / CELL);
+    const baseGY = Math.round(card.y / CELL);
+    const data = card.data;
+
+    if (data.points) {
+        for (const p of data.points) {
+            const gx = baseGX + p.x;
+            const gy = baseGY + p.y;
+            const key = gx + "," + gy;
+
+            if (!cellMap.has(key)) {
+                cellMap.set(key, {
+                    x: gx,
+                    y: gy,
+                    colors: []
+                });
+            }
+
+            cellMap.get(key).colors.push(p.color || data.color || "#00bfff");
+        }
+    }
+
+    if (data.lines) {
+        for (const line of data.lines) {
+            lineMap.push({
+                x1: baseGX + line.x1,
+                y1: baseGY + line.y1,
+                x2: baseGX + line.x2,
+                y2: baseGY + line.y2,
+                color: line.color || data.color || "#00bfff",
+                energy: line.energy || 40
+            });
+        }
+    }
+}
+
+function drawBoardLine(x1, y1, x2, y2, color, energy) {
+    const cx1 = x1 * CELL + CELL / 2;
+    const cy1 = y1 * CELL + CELL / 2;
+    const cx2 = x2 * CELL + CELL / 2;
+    const cy2 = y2 * CELL + CELL / 2;
+
+    boardCtx.strokeStyle = color;
+    boardCtx.lineWidth = Math.max(1, Math.floor(energy / 18));
+    boardCtx.lineCap = "round";
+
+    boardCtx.beginPath();
+    boardCtx.moveTo(cx1, cy1);
+    boardCtx.lineTo(cx2, cy2);
+    boardCtx.stroke();
+}
+
+function drawBoardPoint(x, y, color) {
+    const cx = x * CELL + CELL / 2;
+    const cy = y * CELL + CELL / 2;
+
+    boardCtx.fillStyle = color;
+
+    boardCtx.beginPath();
+    boardCtx.arc(cx, cy, 2.3, 0, Math.PI * 2);
+    boardCtx.fill();
+}
+
+function pickColor(e) {
+    const rect = boardCanvas.getBoundingClientRect();
+
+    const x = Math.floor(e.clientX - rect.left);
+    const y = Math.floor(e.clientY - rect.top);
+
+    const pixel = boardCtx.getImageData(x, y, 1, 1).data;
+
+    const color = rgbToHex(pixel[0], pixel[1], pixel[2]);
+
+    colorInput.value = color;
+    pickedColor.textContent = "цвет: " + color;
+}
+
+function generateNewCard() {
+    const color = colorInput.value;
+    const field = generateMyceliumCard(color, 900);
+    createLibraryCard(field);
+}
+
+function generateMyceliumCard(color, steps) {
+    const cells = new Set();
+    const lines = [];
+
+    const startX = Math.floor(GRID / 2);
+    const startY = Math.floor(GRID / 2);
+
+    cells.add(startX + "," + startY);
+
+    const branches = [];
+    const START_BRANCHES = 10;
+
+    for (let i = 0; i < START_BRANCHES; i++) {
+        let angle = i * (2 * Math.PI / START_BRANCHES);
+        angle += rand(-0.15, 0.15);
+
+        branches.push({
+            x: startX,
+            y: startY,
+            angle: angle,
+            energy: 100
+        });
+    }
+
+    for (let step = 0; step < steps; step++) {
+        if (branches.length === 0) break;
+
+        const bi = Math.floor(Math.random() * branches.length);
+        const branch = branches[bi];
+
+        const possible = [];
+
+        for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+                if (dx === 0 && dy === 0) continue;
+
+                const nx = branch.x + dx;
+                const ny = branch.y + dy;
+
+                if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) continue;
+                if (cells.has(nx + "," + ny)) continue;
+
+                const score = directionScore(branch.x, branch.y, nx, ny, branch.angle);
+                possible.push({score, nx, ny});
+            }
+        }
+
+        if (possible.length === 0) {
+            branches.splice(bi, 1);
+            continue;
+        }
+
+        possible.sort((a, b) => b.score - a.score);
+
+        const next = possible[0];
+
+        cells.add(next.nx + "," + next.ny);
+
+        lines.push({
+            number: lines.length + 1,
+            color: color,
+            x1: branch.x,
+            y1: branch.y,
+            x2: next.nx,
+            y2: next.ny,
+            energy: branch.energy
+        });
+
+        branch.x = next.nx;
+        branch.y = next.ny;
+        branch.angle += rand(-0.55, 0.55);
+        branch.energy -= rand(1.5, 4.5);
+
+        if (branch.energy <= 0) {
+            branches.splice(bi, 1);
+            continue;
+        }
+
+        if (Math.random() < 0.08 && branch.energy > 25) {
+            branches.push({
+                x: branch.x,
+                y: branch.y,
+                angle: branch.angle + (Math.random() < 0.5 ? -1 : 1) * rand(0.6, 1.4),
+                energy: branch.energy * rand(0.45, 0.7)
+            });
+        }
+    }
+
+    const points = [];
+    let n = 1;
+
+    for (const key of cells) {
+        const parts = key.split(",");
+        points.push({
+            number: n++,
+            color: color,
+            x: Number(parts[0]),
+            y: Number(parts[1])
+        });
+    }
+
+    return {
+        type: "mycelium_card",
+        grid: {
+            width: GRID,
+            height: GRID
+        },
+        color: color,
+        points: points,
+        lines: lines
+    };
+}
+
+function directionScore(x, y, nx, ny, angle) {
+    const dx = nx - x;
+    const dy = ny - y;
+
+    const moveAngle = Math.atan2(dy, dx);
+
+    const angleDiff = Math.abs(Math.atan2(
+        Math.sin(moveAngle - angle),
+        Math.cos(moveAngle - angle)
+    ));
+
+    const centerX = GRID / 2;
+    const centerY = GRID / 2;
+
+    const dist = Math.hypot(nx - centerX, ny - centerY);
+
+    return -angleDiff * 2 + dist * 0.03 + Math.random();
+}
+
+function startDrawCard() {
+    mode = "draw";
+
+    drawingCard = {
+        type: "mycelium_card",
+        grid: {
+            width: GRID,
+            height: GRID
+        },
+        color: colorInput.value,
+        points: [],
+        lines: []
+    };
+
+    drawingOrigin = null;
+}
+
+function drawPointOnBoard(e) {
+    if (!drawingCard) return;
+
+    const rect = boardWrap.getBoundingClientRect();
+
+    const gx = Math.floor((e.clientX - rect.left) / CELL);
+    const gy = Math.floor((e.clientY - rect.top) / CELL);
+
+    if (!drawingOrigin) {
+        drawingOrigin = {
+            x: gx * CELL,
+            y: gy * CELL
+        };
+    }
+
+    const baseGX = Math.round(drawingOrigin.x / CELL);
+    const baseGY = Math.round(drawingOrigin.y / CELL);
+
+    const localX = gx - baseGX;
+    const localY = gy - baseGY;
+
+    if (localX < 0 || localX >= GRID || localY < 0 || localY >= GRID) return;
+
+    const color = colorInput.value;
+
+    const newPoint = {
+        number: drawingCard.points.length + 1,
+        color: color,
+        x: localX,
+        y: localY
+    };
+
+    if (drawingCard.points.length > 0) {
+        const prev = drawingCard.points[drawingCard.points.length - 1];
+
+        drawingCard.lines.push({
+            number: drawingCard.lines.length + 1,
+            color: color,
+            x1: prev.x,
+            y1: prev.y,
+            x2: localX,
+            y2: localY,
+            energy: 70
+        });
+    }
+
+    drawingCard.points.push(newPoint);
+
+    redrawBoard();
+}
+
+function finishDrawCard() {
+    if (!drawingCard || drawingCard.points.length === 0) return;
+
+    createLibraryCard(drawingCard);
+
+    drawingCard = null;
+    drawingOrigin = null;
+    mode = "normal";
+
+    redrawBoard();
+}
+
+function clearDrawCard() {
+    drawingCard = null;
+    drawingOrigin = null;
+    mode = "normal";
+    redrawBoard();
+}
+
+function drawSmallPreview(canvas, fieldData) {
+    drawMyceliumToCanvas(canvas, fieldData, 0, 0, canvas.width / GRID, true);
+}
+
+function drawMyceliumToCanvas(canvas, fieldData, ox, oy, cell, small) {
+    const ctx = canvas.getContext("2d");
+
+    ctx.fillStyle = BG;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (!fieldData) return;
+
+    if (fieldData.lines) {
+        for (const line of fieldData.lines) {
+            const x1 = ox + line.x1 * cell + cell / 2;
+            const y1 = oy + line.y1 * cell + cell / 2;
+            const x2 = ox + line.x2 * cell + cell / 2;
+            const y2 = oy + line.y2 * cell + cell / 2;
+
+            ctx.strokeStyle = line.color || fieldData.color || "#00bfff";
+            ctx.lineWidth = small ? 1.2 : Math.max(1, Math.floor((line.energy || 40) / 18));
+            ctx.lineCap = "round";
+
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+        }
+    }
+
+    if (fieldData.points) {
+        for (const p of fieldData.points) {
+            const x = ox + p.x * cell + cell / 2;
+            const y = oy + p.y * cell + cell / 2;
+
+            ctx.fillStyle = p.color || fieldData.color || "#00bfff";
+
+            ctx.beginPath();
+            ctx.arc(x, y, small ? 1.4 : 2.3, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    }
+}
+
+function hexToRgb(hex) {
+    hex = hex.replace("#", "");
+
+    return {
+        r: parseInt(hex.substring(0, 2), 16),
+        g: parseInt(hex.substring(2, 4), 16),
+        b: parseInt(hex.substring(4, 6), 16)
+    };
+}
+
+function rgbToHex(r, g, b) {
+    return "#" +
+        r.toString(16).padStart(2, "0") +
+        g.toString(16).padStart(2, "0") +
+        b.toString(16).padStart(2, "0");
+}
+
+function mixTwoColors(a, b) {
+    const c1 = hexToRgb(a);
+    const c2 = hexToRgb(b);
+
+    const r = Math.floor((c1.r + c2.r) / 2);
+    const g = Math.floor((c1.g + c2.g) / 2);
+    const bl = Math.floor((c1.b + c2.b) / 2);
+
+    return rgbToHex(r, g, bl);
+}
+
+function mixManyColors(colors) {
+    if (colors.length === 0) return "#ffffff";
+
+    let result = colors[0];
+
+    for (let i = 1; i < colors.length; i++) {
+        result = mixTwoColors(result, colors[i]);
+    }
+
+    return result;
+}
+
+function rand(a, b) {
+    return a + Math.random() * (b - a);
+}
+</script>
+
+</body>
+</html>
