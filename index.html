@@ -207,7 +207,12 @@ const boardCtx = boardCanvas.getContext("2d");
 const colorInput = document.getElementById("colorInput");
 const pickedColor = document.getElementById("pickedColor");
 
-const NFT_COLLECTION = "0:fd9a6de1c7e42f1f2346d7c80369a26d4934d04d555856327ace1a275e8723d9";
+const NFT_COLLECTION =
+    "0:fd9a6de1c7e42f1f2346d7c80369a26d4934d04d555856327ace1a275e8723d9";
+
+// Резервная проверка по названию коллекции.
+// Нужна, если TonAPI возвращает адрес в другом формате.
+const NFT_COLLECTION_NAME = "Micely";
 const TON_MANIFEST_URL =
     new URL("./tonconnect-manifest.json", window.location.href).href;
 const CARDS_DB_URL =
@@ -222,6 +227,7 @@ let nftAccess = false;
 let nftCheckInProgress = false;
 let tonConnectUI = null;
 let cardsDatabase = null;
+const normalizedAddressCache = new Map();
 let ownedNftCards = [];
 const loadedWalletCardKeys = new Set();
 
@@ -370,29 +376,137 @@ async function activateWalletNfts() {
     }
 }
 
+async function normalizeTonAddress(address) {
+    if (!address) return "";
+
+    const source = String(address).trim();
+
+    if (normalizedAddressCache.has(source)) {
+        return normalizedAddressCache.get(source);
+    }
+
+    try {
+        const response = await fetch(
+            "https://tonapi.io/v2/accounts/" +
+            encodeURIComponent(source)
+        );
+
+        if (!response.ok) {
+            normalizedAddressCache.set(source, source.toLowerCase());
+            return source.toLowerCase();
+        }
+
+        const data = await response.json();
+
+        const normalized = String(
+            data.address || data.account_id || source
+        ).toLowerCase();
+
+        normalizedAddressCache.set(source, normalized);
+        return normalized;
+    } catch (error) {
+        console.warn("Не удалось нормализовать TON-адрес:", source, error);
+
+        const fallback = source.toLowerCase();
+        normalizedAddressCache.set(source, fallback);
+        return fallback;
+    }
+}
+
+function getCollectionName(item) {
+    const candidates = [
+        item && item.collection && item.collection.name,
+        item && item.collection && item.collection.metadata &&
+            item.collection.metadata.name,
+        item && item.metadata && item.metadata.collection,
+        item && item.metadata && item.metadata.collection_name
+    ];
+
+    for (const value of candidates) {
+        if (typeof value === "string" && value.trim()) {
+            return value.trim();
+        }
+    }
+
+    return "";
+}
+
 async function findCollectionNfts(address) {
-    const result = [];
+    const found = [];
+    const detectedCollections = new Set();
     const limit = 1000;
     let offset = 0;
 
+    const expectedAddress = await normalizeTonAddress(NFT_COLLECTION);
+    const expectedName = NFT_COLLECTION_NAME.trim().toLowerCase();
+
     while (true) {
-        const url = "https://tonapi.io/v2/accounts/" + encodeURIComponent(address) + "/nfts?limit=" + limit + "&offset=" + offset + "&indirect_ownership=false";
+        const url =
+            "https://tonapi.io/v2/accounts/" +
+            encodeURIComponent(address) +
+            "/nfts?limit=" + limit +
+            "&offset=" + offset +
+            "&indirect_ownership=false";
+
         const response = await fetch(url);
-        if (!response.ok) throw new Error("TON API: HTTP " + response.status);
+
+        if (!response.ok) {
+            throw new Error("TON API вернул HTTP " + response.status);
+        }
 
         const data = await response.json();
-        const items = Array.isArray(data.nft_items) ? data.nft_items : [];
+        const items = Array.isArray(data.nft_items)
+            ? data.nft_items
+            : [];
 
         for (const item of items) {
-            const collectionAddress = item && item.collection && item.collection.address ? String(item.collection.address) : "";
-            if (collectionAddress.toLowerCase() === NFT_COLLECTION.toLowerCase()) result.push(item);
+            const collectionAddress =
+                item &&
+                item.collection &&
+                item.collection.address
+                    ? String(item.collection.address)
+                    : "";
+
+            const collectionName = getCollectionName(item);
+            const normalizedCollectionAddress =
+                await normalizeTonAddress(collectionAddress);
+
+            if (collectionAddress || collectionName) {
+                detectedCollections.add(
+                    (collectionName || "без названия") +
+                    " [" + (collectionAddress || "без адреса") + "]"
+                );
+            }
+
+            const addressMatches =
+                normalizedCollectionAddress &&
+                normalizedCollectionAddress === expectedAddress;
+
+            const nameMatches =
+                collectionName &&
+                collectionName.trim().toLowerCase() === expectedName;
+
+            if (addressMatches || nameMatches) {
+                found.push(item);
+            }
         }
 
         if (items.length < limit) break;
         offset += limit;
     }
 
-    return result;
+    if (found.length === 0) {
+        console.warn(
+            "NFT нужной коллекции не найден. Коллекции в кошельке:",
+            Array.from(detectedCollections)
+        );
+
+        walletNftInfo.textContent =
+            "Найдены другие коллекции: " +
+            (Array.from(detectedCollections).join("; ") || "нет данных");
+    }
+
+    return found;
 }
 
 function extractCardNumberFromDescription(item) {
